@@ -1,5 +1,7 @@
 # TgAuth
 
+#### DISCORD SERVER: https://dsc.gg/tgauth
+
 Telegram-based login for Paper/Purpur servers. Players authenticate through a Telegram bot
 instead of a password — a code in chat for first-time linking, and inline Confirm/Reject
 buttons for every login after that. Optional FastLogin integration adds real Mojang-verified
