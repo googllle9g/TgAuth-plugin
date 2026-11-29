@@ -28,15 +28,12 @@ public final class PlayerDataMigrator {
         boolean overwrite = plugin.cfg().migrationOverwriteExistingData();
 
         boolean migratedAny = false;
-        migratedAny |= migrateFile(plugin, "playerdata (inventory/position)",
-                new File(worldContainer, "playerdata/" + oldUuid + ".dat"),
-                new File(worldContainer, "playerdata/" + newUuid + ".dat"), overwrite);
-        migratedAny |= migrateFile(plugin, "advancements",
-                new File(worldContainer, "advancements/" + oldUuid + ".json"),
-                new File(worldContainer, "advancements/" + newUuid + ".json"), overwrite);
-        migratedAny |= migrateFile(plugin, "stats",
-                new File(worldContainer, "stats/" + oldUuid + ".json"),
-                new File(worldContainer, "stats/" + newUuid + ".json"), overwrite);
+        migratedAny |= migrateKind(plugin, "playerdata (inventory/position)", worldContainer, oldUuid, newUuid,
+                overwrite, ".dat", "playerdata", "players/data");
+        migratedAny |= migrateKind(plugin, "advancements", worldContainer, oldUuid, newUuid,
+                overwrite, ".json", "advancements", "players/advancements");
+        migratedAny |= migrateKind(plugin, "stats", worldContainer, oldUuid, newUuid,
+                overwrite, ".json", "stats", "players/stats");
 
         Bukkit.getScheduler().runTask(plugin, () -> {
             OfflinePlayer oldPlayer = Bukkit.getOfflinePlayer(oldUuid);
@@ -50,6 +47,28 @@ public final class PlayerDataMigrator {
         });
 
         return migratedAny;
+    }
+
+    /**
+     * The layout differs between versions: older servers keep {@code <world>/playerdata}, newer ones keep
+     * {@code <world>/players/data} and getWorldFolder() may even return the dimension folder
+     * ({@code world/dimensions/minecraft/overworld}). So the source file is searched in the world folder and in its
+     * parents, under every known sub-path; the target goes next to the source.
+     */
+    private static boolean migrateKind(TgAuthPlugin plugin, String label, File worldContainer, UUID oldUuid,
+                                       UUID newUuid, boolean overwrite, String ext, String... subPaths) {
+        File root = worldContainer;
+        for (int depth = 0; root != null && depth < 5; depth++, root = root.getParentFile()) {
+            for (String sub : subPaths) {
+                File source = new File(root, sub + "/" + oldUuid + ext);
+                if (source.exists()) {
+                    return migrateFile(plugin, label, source, new File(root, sub + "/" + newUuid + ext), overwrite);
+                }
+            }
+        }
+        plugin.getLogger().info("Player data migration (" + label + "): no source file for " + oldUuid + ext
+                + " found under " + worldContainer.getAbsolutePath() + " or its parent folders - nothing to migrate.");
+        return false;
     }
 
     private static boolean migrateFile(TgAuthPlugin plugin, String label, File source, File target, boolean overwrite) {

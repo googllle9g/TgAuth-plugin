@@ -30,6 +30,15 @@ public interface LinkSession {
     @NotNull CompletableFuture<LinkResult> complete(@NotNull String externalId, @Nullable String externalName,
                                                     int maxAccounts);
 
+    /**
+     * Like {@link #complete(String, String, int)}, and TgAuth also stores {@code data} with the link in its
+     * database: private data of the provider (for example a TOTP secret) that only this provider can read back,
+     * with {@link TgAuthAPI#getProviderData}. It is never shown in {@code /tgauth userinfo} and removed together
+     * with the link. Keep it short (a few hundred characters).
+     */
+    @NotNull CompletableFuture<LinkResult> complete(@NotNull String externalId, @Nullable String externalName,
+                                                    int maxAccounts, @Nullable String data);
+
     /** @return true while the player still waits to link through this session */
     boolean isActive();
 }

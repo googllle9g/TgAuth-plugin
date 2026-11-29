@@ -170,6 +170,54 @@ public class TgAuthApiImpl implements TgAuthAPI {
         return used == null ? Optional.empty() : Optional.of(used.proxy());
     }
 
+    private boolean owns(Plugin owner, String providerId) {
+        ProviderEntry entry = providerId == null ? null : providers.get(providerId);
+        return entry != null && entry.owner().equals(owner);
+    }
+
+    @Override
+    public @NotNull CompletableFuture<Optional<String>> getProviderData(@NotNull Plugin owner,
+            @NotNull String providerId, @NotNull UUID minecraftUuid) {
+        if (!owns(owner, providerId)) return CompletableFuture.completedFuture(Optional.empty());
+        return CompletableFuture.supplyAsync(
+                () -> plugin.database().findExternalData(minecraftUuid, providerId), async);
+    }
+
+    @Override
+    public @NotNull CompletableFuture<Boolean> setProviderData(@NotNull Plugin owner, @NotNull String providerId,
+            @NotNull UUID minecraftUuid, @org.jetbrains.annotations.Nullable String data) {
+        if (!owns(owner, providerId) || (data != null && data.length() > 2000)) {
+            return CompletableFuture.completedFuture(false);
+        }
+        return CompletableFuture.supplyAsync(
+                () -> plugin.database().setExternalData(minecraftUuid, providerId, data), async);
+    }
+
+    @Override
+    public boolean isMessengerAuthRequired() {
+        return plugin.authManager().messengerRequired();
+    }
+
+    private static final java.util.regex.Pattern COMMAND_NAME = java.util.regex.Pattern.compile("[a-z0-9_\\-]{1,32}");
+
+    /** Commands ("/name") that providers allow before login. */
+    public java.util.Set<String> providerCommands() {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        for (ProviderEntry entry : providers.values()) {
+            try {
+                for (String name : entry.provider().getAllowedCommands()) {
+                    String n = name == null ? "" : name.trim().toLowerCase(java.util.Locale.ROOT);
+                    if (n.startsWith("/")) n = n.substring(1);
+                    if (COMMAND_NAME.matcher(n).matches()) out.add("/" + n);
+                }
+            } catch (Throwable t) {
+                plugin.getLogger().warning("Login provider " + entry.provider().getId()
+                        + " failed in getAllowedCommands(): " + t);
+            }
+        }
+        return out;
+    }
+
     /** The registered provider with this id, or null. */
     public LoginProvider provider(String id) {
         ProviderEntry entry = id == null ? null : providers.get(id);
@@ -179,6 +227,18 @@ public class TgAuthApiImpl implements TgAuthAPI {
     /** How many login providers are registered (available or not). */
     public int providerCount() {
         return providers.size();
+    }
+
+    /** Providers that are registered but not ready right now (for example a bot that is still connecting). */
+    public List<LoginProvider> unavailableProviders() {
+        List<LoginProvider> out = new java.util.ArrayList<>();
+        for (ProviderEntry entry : providers.values()) {
+            try {
+                if (!entry.provider().isAvailable()) out.add(entry.provider());
+            } catch (Throwable ignored) {
+            }
+        }
+        return out;
     }
 
     /** Providers that can handle a new player right now, in registration-independent (alphabetical) order. */

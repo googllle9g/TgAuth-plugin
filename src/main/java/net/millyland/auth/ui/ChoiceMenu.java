@@ -66,6 +66,15 @@ public final class ChoiceMenu {
     // ------------------------------------------------------------------ the choice
 
     public void showChoice(Player player, boolean telegram, List<LoginProvider> providers, Mode mode) {
+        showChoice(player, telegram, providers, mode, List.of());
+    }
+
+    /**
+     * @param locked methods shown with a lock next to the pickable ones (a click only explains why they are
+     *               locked); used by auth.require-messenger-auth for methods that are not messengers
+     */
+    public void showChoice(Player player, boolean telegram, List<LoginProvider> providers, Mode mode,
+                           List<LoginProvider> locked) {
         if (useDialogs()) {
             try {
                 List<DialogMenu.Choice> choices = new ArrayList<>();
@@ -76,6 +85,9 @@ public final class ChoiceMenu {
                 for (LoginProvider p : providers) {
                     choices.add(new DialogMenu.Choice(p.getId(), p.getChoiceLabel(), p.getChoiceHover()));
                 }
+                for (LoginProvider p : locked) {
+                    choices.add(new DialogMenu.Choice(p.getId(), lockedLabel(p), text("choose.locked-hover")));
+                }
                 DialogMenu.showChoice(plugin, player, text("dialog.choose.title" + mode.suffix),
                         lines("dialog.choose.body" + mode.suffix), choices, mode.closable);
                 if (!plugin.cfg().uiAlsoSendChat()) return;
@@ -83,10 +95,19 @@ public final class ChoiceMenu {
                 plugin.getLogger().warning("Could not open the dialog, using chat: " + t);
             }
         }
-        showChoiceInChat(player, telegram, providers, mode);
+        showChoiceInChat(player, telegram, providers, mode, locked);
     }
 
-    private void showChoiceInChat(Player player, boolean telegram, List<LoginProvider> providers, Mode mode) {
+    /** A greyed-out label with a lock in front of it, for a method that cannot be picked yet. */
+    private Component lockedLabel(LoginProvider provider) {
+        String plain = net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer.plainText()
+                .serialize(provider.getChoiceLabel());
+        return text("choose.lock-icon").append(Component.text(" " + plain,
+                net.kyori.adventure.text.format.NamedTextColor.GRAY));
+    }
+
+    private void showChoiceInChat(Player player, boolean telegram, List<LoginProvider> providers, Mode mode,
+                                  List<LoginProvider> locked) {
         Component row = Component.empty();
         boolean first = true;
         if (telegram) {
@@ -102,6 +123,11 @@ public final class ChoiceMenu {
                     .hoverEvent(HoverEvent.showText(p.getChoiceHover())));
             first = false;
         }
+        for (LoginProvider p : locked) {
+            if (!first) row = row.append(text("choose.or"));
+            row = row.append(lockedLabel(p).hoverEvent(HoverEvent.showText(text("choose.locked-hover"))));
+            first = false;
+        }
         player.sendMessage(text("choose.header" + mode.suffix));
         player.sendMessage(row);
     }
@@ -110,7 +136,8 @@ public final class ChoiceMenu {
 
     /** Instructions of a provider (the dialog replaces the choice window; chat gets the plain lines). */
     public void showInstructions(Player player, LinkInstructions instructions, boolean canGoBack) {
-        if (useDialogs()) {
+        if (instructions.chatOnly()) closeDialog(player); // e.g. a QR map: the player has to see the screen
+        if (!instructions.chatOnly() && useDialogs()) {
             try {
                 DialogMenu.showInfo(plugin, player, instructions.title(), instructions.lines(), instructions.link(),
                         text(canGoBack ? "dialog.back" : "dialog.close"), canGoBack,

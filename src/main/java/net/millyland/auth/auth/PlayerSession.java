@@ -49,6 +49,23 @@ public class PlayerSession {
     public volatile net.millyland.auth.storage.LinkedAccount telegramLink;
     public volatile java.util.List<net.millyland.auth.storage.ExternalLink> externalLinks = java.util.List.of();
 
+    /**
+     * True if the player has a messenger linked (Telegram, or a provider that is a messenger); set at join and when
+     * they link one. Used by {@code auth.require-messenger-auth}.
+     */
+    public volatile boolean messengerLinked;
+    /** True while a logged-in-by-other-method player must link a messenger before the login completes. */
+    public volatile boolean messengerGate;
+    /** How the player proved themselves before the messenger gate stopped the login; used when it completes. */
+    public volatile net.millyland.auth.api.AuthMethod gatedMethod;
+
+    /** Watches the method choice and shows it again when a method (e.g. Discord) becomes ready. */
+    public volatile org.bukkit.scheduler.BukkitTask choiceWatcher;
+    public volatile String choiceSignature;
+
+    /** The running auth-timeout countdown (it is paused while the method choice is on screen). */
+    public volatile org.bukkit.scheduler.BukkitTask authTimer;
+
     /** True while the player has to pick which of their two linked methods confirms this login. */
     public volatile boolean confirmChoosing;
 

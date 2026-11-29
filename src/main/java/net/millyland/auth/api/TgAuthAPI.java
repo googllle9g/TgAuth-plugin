@@ -3,6 +3,7 @@ package net.millyland.auth.api;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.List;
 import java.util.Optional;
@@ -24,10 +25,10 @@ public interface TgAuthAPI {
      * Bumped on breaking API changes. Version 3 replaced {@code authenticate()}, {@code PlayerLinkRequiredEvent}
      * and the other v2 helpers with {@link LoginProvider}: TgAuth now keeps the links, checks licence and trusted
      * IP and logs players in itself, so an addon can no longer log a player in on its own. Version 4 added
-     * {@link #admin()}, version 5 added proxy support ({@link ProxyProvider}); both are additive: addons written for
-     * version 3 or 4 keep working.
+     * {@link #admin()}, version 5 added proxy support ({@link ProxyProvider}); version 6 added {@link ProviderKind} (non-messenger methods)
+     * and {@code auth.require-messenger-auth}; all are additive: addons written for version 3, 4 or 5 keep working.
      */
-    int API_VERSION = 5;
+    int API_VERSION = 6;
 
     /** @return the API version of the installed TgAuth */
     int getApiVersion();
@@ -92,6 +93,29 @@ public interface TgAuthAPI {
      * @return false if the id is invalid or already taken
      */
     boolean registerLoginProvider(@NotNull Plugin owner, @NotNull LoginProvider provider);
+
+    /**
+     * @return true if the server owner turned on {@code auth.require-messenger-auth} AND a messenger method
+     * (Telegram or a {@link ProviderKind#MESSENGER} provider) is currently available. Then every player must have a
+     * messenger linked, and {@link ProviderKind#NON_MESSENGER} methods can only be added next to one.
+     */
+    boolean isMessengerAuthRequired();
+
+    /**
+     * Reads the private data the provider stored with a player's link (see
+     * {@link LinkSession#complete(String, String, int, String)}). Only the plugin that registered the provider can
+     * read it. Completes with empty if the player has no link with that provider, no data, or {@code owner} is not
+     * the owner of {@code providerId}.
+     */
+    @NotNull CompletableFuture<Optional<String>> getProviderData(@NotNull Plugin owner, @NotNull String providerId,
+                                                                 @NotNull UUID minecraftUuid);
+
+    /**
+     * Replaces the private data of an existing link of the provider (null clears it). Only the owner of the
+     * provider may do this. Completes with false if there is no such link or {@code owner} does not own it.
+     */
+    @NotNull CompletableFuture<Boolean> setProviderData(@NotNull Plugin owner, @NotNull String providerId,
+                                                        @NotNull UUID minecraftUuid, @Nullable String data);
 
     /** Removes a provider registered by this plugin. Existing links stay in the database. */
     boolean unregisterLoginProvider(@NotNull Plugin owner, @NotNull String providerId);

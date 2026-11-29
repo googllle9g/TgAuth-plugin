@@ -101,6 +101,8 @@ public class AuthManager {
                 if (linked.isPresent() || !external.isEmpty()) {
                     session.telegramLink = linked.orElse(null);
                     session.externalLinks = external;
+                    session.messengerLinked = linked.isPresent()
+                            || external.stream().anyMatch(l -> isMessengerProviderId(l.provider()));
                     decideLinkedFlow(p, session, hookActive, () -> beginConfirm(p, session));
                 } else {
                     beginUnlinkedFlow(p, session);
@@ -210,29 +212,198 @@ public class AuthManager {
      */
     private void beginUnlinkedFlow(Player player, PlayerSession session) {
         session.state = AuthState.AWAITING_LINK;
-        List<LoginProvider> providers = plugin.api().availableProviders();
+        LoginChoice choice = loginChoice(session);
+        List<LoginProvider> providers = choice.open();
         boolean telegram = telegramLoginOn();
 
-        if (providers.isEmpty()) {
+        boolean ask = plugin.cfg().alwaysAskMethod();
+        if (providers.isEmpty() && choice.locked().isEmpty()) {
             if (!telegram) {
+                if (withinStartupWindow() && hasStartingProvider()) {
+                    // an addon method (Discord...) is still connecting right after the server start
+                    rerunWhenReady(player, session,
+                            () -> !loginChoice(session).open().isEmpty() || !(withinStartupWindow() && hasStartingProvider()),
+                            () -> beginUnlinkedFlow(player, session));
+                    return;
+                }
                 // Telegram login is off and no provider can take the player right now: nothing to wait for.
                 kick(player, plugin.lang().get("join.no-method"));
                 return;
             }
-            beginLinkFlow(player, session);
-        } else if (!telegram && providers.size() == 1) {
+            if (ask) {
+                session.choosing = true;
+                session.choiceOffered = true;
+                menu.showChoice(player, true, providers, ChoiceMenu.Mode.LOGIN, choice.locked());
+                watchChoice(player, session);
+            } else {
+                beginLinkFlow(player, session);
+            }
+        } else if (!ask && choice.locked().isEmpty() && !telegram && providers.size() == 1) {
             beginProviderLink(player, session, providers.get(0));
+        } else if (providers.isEmpty() && !telegram) {
+            kick(player, plugin.lang().get("join.no-method")); // only locked methods: cannot happen, but never hang
+            return;
         } else {
             session.choosing = true;
             session.choiceOffered = true;
-            menu.showChoice(player, telegram, providers, ChoiceMenu.Mode.LOGIN);
+            menu.showChoice(player, telegram, providers, ChoiceMenu.Mode.LOGIN, choice.locked());
+            watchChoice(player, session);
         }
         scheduleAuthTimeout(player.getUniqueId());
+    }
+
+    // ------------------------------------------------------------------ methods that are still starting
+
+    /** The first seconds after the plugin start (auth.startup-wait-seconds), when addon methods are still connecting. */
+    private boolean withinStartupWindow() {
+        int wait = plugin.cfg().startupWaitSeconds();
+        return wait > 0 && System.currentTimeMillis() - plugin.startedAt() < wait * 1000L;
+    }
+
+    /** A login provider is registered but not ready yet (for example the Discord bot is still connecting). */
+    private boolean hasStartingProvider() {
+        return !plugin.api().unavailableProviders().isEmpty();
+    }
+
+    /** One of the player's own linked providers is registered but not ready yet. */
+    private boolean linkedProviderStarting(PlayerSession session) {
+        if (!withinStartupWindow()) return false;
+        for (ExternalLink link : session.externalLinks) {
+            LoginProvider provider = plugin.api().provider(link.provider());
+            if (provider != null && !providerAvailable(provider)) return true;
+        }
+        return false;
+    }
+
+    /** Tells the player to wait and runs {@code rerun} once {@code ready} holds (checked every second). Main thread. */
+    private void rerunWhenReady(Player player, PlayerSession session, java.util.function.BooleanSupplier ready,
+                                Runnable rerun) {
+        player.sendMessage(plugin.lang().pget("join.methods-starting"));
+        UUID uuid = player.getUniqueId();
+        Bukkit.getScheduler().runTaskTimer(plugin, task -> {
+            Player p = Bukkit.getPlayer(uuid);
+            if (p == null || !p.isOnline() || sessions.get(uuid) != session) {
+                task.cancel();
+                return;
+            }
+            if (!ready.getAsBoolean()) return;
+            task.cancel();
+            rerun.run();
+        }, 20L, 20L);
+    }
+
+    private String choiceSignature(PlayerSession session) {
+        LoginChoice choice = loginChoice(session);
+        StringBuilder sb = new StringBuilder(telegramLoginOn() ? "T" : "-");
+        for (LoginProvider p : choice.open()) sb.append('|').append(p.getId());
+        sb.append('#');
+        for (LoginProvider p : choice.locked()) sb.append('|').append(p.getId());
+        return sb.toString();
+    }
+
+    /**
+     * While the login choice is on screen: when the set of methods changes (a method such as Discord finished
+     * connecting after the menu was shown), show the menu again with the new set. Main thread.
+     */
+    private void watchChoice(Player player, PlayerSession session) {
+        if (session.choiceWatcher != null) session.choiceWatcher.cancel();
+        UUID uuid = player.getUniqueId();
+        session.choiceSignature = choiceSignature(session);
+        session.choiceWatcher = new org.bukkit.scheduler.BukkitRunnable() {
+            @Override
+            public void run() {
+                Player p = Bukkit.getPlayer(uuid);
+                if (p == null || !p.isOnline() || sessions.get(uuid) != session
+                        || session.state != AuthState.AWAITING_LINK || !session.choosing) {
+                    cancel();
+                    if (session.choiceWatcher != null && session.choiceWatcher.getTaskId() == getTaskId()) {
+                        session.choiceWatcher = null;
+                    }
+                    return;
+                }
+                String signature = choiceSignature(session);
+                if (signature.equals(session.choiceSignature)) return;
+                session.choiceSignature = signature;
+                LoginChoice choice = loginChoice(session);
+                menu.showChoice(p, telegramLoginOn(), choice.open(), ChoiceMenu.Mode.LOGIN, choice.locked());
+            }
+        }.runTaskTimer(plugin, 40L, 40L);
     }
 
     /** Telegram is a usable login method: not switched off in the config and the bot is running. */
     public boolean telegramLoginOn() {
         return plugin.cfg().telegramAuthEnabled() && plugin.telegram() != null;
+    }
+
+    // ------------------------------------------------------------------ require-messenger-auth
+
+    private static net.millyland.auth.api.ProviderKind kindOf(LoginProvider provider) {
+        try {
+            net.millyland.auth.api.ProviderKind kind = provider.getKind();
+            return kind == null ? net.millyland.auth.api.ProviderKind.MESSENGER : kind;
+        } catch (Throwable t) {
+            return net.millyland.auth.api.ProviderKind.MESSENGER;
+        }
+    }
+
+    /** A link of a provider that is not installed right now counts as a messenger (we cannot tell, so do not force). */
+    private boolean isMessengerProviderId(String providerId) {
+        LoginProvider provider = plugin.api().provider(providerId);
+        return provider == null || kindOf(provider) == net.millyland.auth.api.ProviderKind.MESSENGER;
+    }
+
+    /**
+     * {@code auth.require-messenger-auth} is on and a messenger method (Telegram or a messenger provider) is
+     * available right now. With none available the requirement is ignored, otherwise nobody could ever log in.
+     */
+    public boolean messengerRequired() {
+        if (!plugin.cfg().requireMessengerAuth()) return false;
+        if (telegramLoginOn()) return true;
+        for (LoginProvider provider : plugin.api().availableProviders()) {
+            if (kindOf(provider) == net.millyland.auth.api.ProviderKind.MESSENGER) return true;
+        }
+        return false;
+    }
+
+    /** The methods of the login choice: the ones that can be picked and the ones shown locked. */
+    private record LoginChoice(List<LoginProvider> open, List<LoginProvider> locked) {
+    }
+
+    /**
+     * With {@code auth.require-messenger-auth} the methods that are not messengers are shown with a lock instead of
+     * being offered. A player who already has a method (the messenger gate) is not offered that one again.
+     */
+    private LoginChoice loginChoice(PlayerSession session) {
+        List<LoginProvider> all = plugin.api().availableProviders();
+        if (session.messengerGate) all.removeIf(p -> linkOf(session, p.getId()) != null);
+        boolean required = messengerRequired();
+        List<LoginProvider> open = new java.util.ArrayList<>();
+        List<LoginProvider> locked = new java.util.ArrayList<>();
+        for (LoginProvider provider : all) {
+            if (required && kindOf(provider) == net.millyland.auth.api.ProviderKind.NON_MESSENGER) {
+                locked.add(provider);
+            } else {
+                open.add(provider);
+            }
+        }
+        return new LoginChoice(open, locked);
+    }
+
+    /**
+     * The login step succeeded but the player has no messenger yet: they link one now (same screens as a new player,
+     * limited to messengers) and the login completes when they have. Main thread.
+     */
+    private void beginMessengerLink(Player player, PlayerSession session, AuthMethod method) {
+        endProviderAttempt(session);
+        if (session.confirmToken != null) {
+            pendingConfirms.remove(session.confirmToken);
+            session.confirmToken = null;
+        }
+        session.confirmChoosing = false;
+        session.gatedMethod = method;
+        session.messengerGate = true;
+        player.sendMessage(plugin.lang().pget("messenger.required"));
+        beginUnlinkedFlow(player, session);
     }
 
     /** The player picked a method in the chat or dialog menu ({@code /tgchoose <id>}). Main thread. */
@@ -270,6 +441,13 @@ public class AuthManager {
         }
 
         LoginProvider provider = plugin.api().provider(id);
+        if (provider != null && messengerRequired()
+                && kindOf(provider) == net.millyland.auth.api.ProviderKind.NON_MESSENGER) {
+            // a locked entry was clicked: explain, and bring the dialog back (a dialog button closes it)
+            player.sendMessage(plugin.lang().pget("choose.locked"));
+            if (session.choiceOffered) backToChoice(player);
+            return;
+        }
         if (provider == null || !provider.isAvailable()) {
             menu.closeDialog(player);
             player.sendMessage(plugin.lang().pget("choose.unavailable"));
@@ -290,7 +468,9 @@ public class AuthManager {
         if (session.state != AuthState.AWAITING_LINK) return;
         endProviderAttempt(session);
         session.choosing = true;
-        menu.showChoice(player, telegramLoginOn(), plugin.api().availableProviders(), ChoiceMenu.Mode.LOGIN);
+        LoginChoice choice = loginChoice(session);
+        menu.showChoice(player, telegramLoginOn(), choice.open(), ChoiceMenu.Mode.LOGIN, choice.locked());
+        watchChoice(player, session);
     }
 
     private void beginProviderLink(Player player, PlayerSession session, LoginProvider provider) {
@@ -375,7 +555,7 @@ public class AuthManager {
      * logs the player in. Any thread.
      */
     void completeProviderLink(ProviderLinkSession linkSession, String externalId, String externalName,
-                              int maxAccounts, CompletableFuture<LinkResult> result) {
+                              int maxAccounts, String data, CompletableFuture<LinkResult> result) {
         PlayerSession session = linkSession.session;
         UUID uuid = session.uuid;
         String providerId = linkSession.provider.getId();
@@ -389,12 +569,12 @@ public class AuthManager {
                         outcome = LinkResult.PLAYER_GONE;
                     } else if (plugin.database().countExternal(providerId, externalId) >= limit) {
                         outcome = LinkResult.LIMIT_REACHED;
-                    } else if (session.addingMethod
+                    } else if (session.addingMethod || session.messengerGate
                             ? plugin.database().findExternal(uuid, providerId).isPresent()
                             : (plugin.database().findByUuid(uuid).isPresent()
                                     || !plugin.database().findExternalsByUuid(uuid).isEmpty())) {
                         outcome = LinkResult.ALREADY_LINKED;
-                    } else if (plugin.database().linkExternal(uuid, providerId, externalId, externalName, session.name)) {
+                    } else if (plugin.database().linkExternal(uuid, providerId, externalId, externalName, session.name, data)) {
                         outcome = LinkResult.LINKED;
                     } else {
                         outcome = LinkResult.ERROR;
@@ -408,6 +588,9 @@ public class AuthManager {
                     if (p == null || !p.isOnline() || sessions.get(uuid) != session) return;
                     linkSession.deactivate();
                     session.linkSession = null;
+                    if (kindOf(linkSession.provider) == net.millyland.auth.api.ProviderKind.MESSENGER) {
+                        session.messengerLinked = true;
+                    }
                     if (session.addingMethod) {
                         // an already logged-in player added this method: no login, just tell them
                         session.addingMethod = false;
@@ -542,7 +725,7 @@ public class AuthManager {
                 return;
             }
             boolean adding = session.addingTelegram;
-            if (adding ? plugin.database().findByUuid(uuid).isPresent()
+            if (adding || session.messengerGate ? plugin.database().findByUuid(uuid).isPresent()
                     : (plugin.database().findByUuid(uuid).isPresent()
                             || !plugin.database().findExternalsByUuid(uuid).isEmpty())) {
                 plugin.telegram().send(chatId, plugin.lang().rawGet("link.already-linked-player"));
@@ -566,6 +749,7 @@ public class AuthManager {
             Bukkit.getScheduler().runTask(plugin, () -> {
                 Player p = Bukkit.getPlayer(uuid);
                 if (p == null || !p.isOnline()) return;
+                session.messengerLinked = true;
                 if (adding) {
                     session.addingTelegram = false;
                     session.addingMethod = false;
@@ -629,6 +813,11 @@ public class AuthManager {
      */
     private void beginConfirm(Player player, PlayerSession session) {
         session.state = AuthState.AWAITING_CONFIRM;
+        if (linkedProviderStarting(session)) {
+            // a linked method (Discord...) is still connecting after the server start: do not decide without it
+            rerunWhenReady(player, session, () -> !linkedProviderStarting(session), () -> beginConfirm(player, session));
+            return;
+        }
         LinkedAccount tg = session.telegramLink;
         boolean tgOk = tg != null && telegramLoginOn();
 
@@ -639,7 +828,10 @@ public class AuthManager {
             if (provider != null && providerAvailable(provider)) usable.add(provider);
         }
 
-        if (usable.size() + (tgOk ? 1 : 0) > 1) {
+        // A player who already has a link is only offered the methods THEY have linked, and a single one starts at
+        // once: a choice here must never let someone pick (and so link) another method on somebody else's account.
+        int methods = usable.size() + (tgOk ? 1 : 0);
+        if (methods > 1) {
             session.confirmChoosing = true;
             menu.showChoice(player, tgOk, usable, ChoiceMenu.Mode.CONFIRM);
         } else if (tgOk) {
@@ -865,6 +1057,17 @@ public class AuthManager {
     private void authenticate(Player player, PlayerSession session, String messageKeyOrNull, AuthMethod method) {
         if (session.state == AuthState.AWAITING_ADMIN_PIN || session.state == AuthState.AUTHENTICATED) return;
 
+        // auth.require-messenger-auth: without a messenger the login does not complete yet (and no event fires)
+        if (!session.messengerLinked && messengerRequired()) {
+            beginMessengerLink(player, session, session.gatedMethod != null ? session.gatedMethod : method);
+            return;
+        }
+        if (session.gatedMethod != null) {
+            method = session.gatedMethod; // the method that really proved the player, not the messenger link
+            session.gatedMethod = null;
+        }
+        session.messengerGate = false;
+
         PlayerAuthenticateEvent event = new PlayerAuthenticateEvent(player, method);
         Bukkit.getPluginManager().callEvent(event);
         if (event.isCancelled()) {
@@ -988,18 +1191,40 @@ public class AuthManager {
                 session.method != null ? session.method : AuthMethod.TELEGRAM_CONFIRM));
     }
 
+    /**
+     * Starts (or restarts) the kick countdown. It ticks once a second and does NOT count down while the method
+     * choice window is open ({@code choosing} / {@code confirmChoosing}).
+     */
     private void scheduleAuthTimeout(UUID uuid) {
-        int timeout = plugin.cfg().authTimeoutSeconds();
-        Bukkit.getScheduler().runTaskLater(plugin, () -> {
-            PlayerSession s = sessions.get(uuid);
-            Player p = Bukkit.getPlayer(uuid);
-            if (s == null || p == null || !p.isOnline()) return;
-            // Waiting for the admin PIN has its own timeout (admin-pin.setup-timeout-seconds).
-            if (s.state == AuthState.AUTHENTICATED || s.state == AuthState.AWAITING_ADMIN_PIN) return;
+        PlayerSession first = sessions.get(uuid);
+        if (first == null) return;
+        org.bukkit.scheduler.BukkitTask previous = first.authTimer;
+        if (previous != null) previous.cancel();
 
-            String key = s.state == AuthState.AWAITING_LINK ? "link.code-expired-kick" : "confirm.timeout-kick";
-            kick(p, plugin.lang().get(key));
-        }, timeout * 20L);
+        final int[] left = {Math.max(1, plugin.cfg().authTimeoutSeconds())};
+        first.authTimer = new org.bukkit.scheduler.BukkitRunnable() {
+            @Override
+            public void run() {
+                PlayerSession s = sessions.get(uuid);
+                Player p = Bukkit.getPlayer(uuid);
+                if (s == null || s.authTimer == null || s.authTimer.getTaskId() != getTaskId()
+                        || p == null || !p.isOnline()) {
+                    cancel();
+                    return;
+                }
+                // Waiting for the admin PIN has its own timeout (admin-pin.setup-timeout-seconds).
+                if (s.state == AuthState.AUTHENTICATED || s.state == AuthState.AWAITING_ADMIN_PIN) {
+                    cancel();
+                    return;
+                }
+                if (s.choosing || s.confirmChoosing) return; // the choice window is open: the time does not run
+                if (--left[0] > 0) return;
+
+                cancel();
+                String key = s.state == AuthState.AWAITING_LINK ? "link.code-expired-kick" : "confirm.timeout-kick";
+                kick(p, plugin.lang().get(key));
+            }
+        }.runTaskTimer(plugin, 20L, 20L);
     }
 
     private void kick(Player player, String legacyColoredText) {

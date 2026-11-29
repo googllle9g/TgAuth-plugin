@@ -51,8 +51,17 @@ public final class ProviderLinkSession implements LinkSession {
     @Override
     public @NotNull CompletableFuture<LinkResult> complete(@NotNull String externalId, @Nullable String externalName,
                                                            int maxAccounts) {
+        return complete(externalId, externalName, maxAccounts, null);
+    }
+
+    @Override
+    public @NotNull CompletableFuture<LinkResult> complete(@NotNull String externalId, @Nullable String externalName,
+                                                           int maxAccounts, @Nullable String data) {
+        if (data != null && data.length() > 2000) {
+            return CompletableFuture.completedFuture(LinkResult.ERROR);
+        }
         CompletableFuture<LinkResult> result = new CompletableFuture<>();
-        manager.completeProviderLink(this, externalId, externalName, maxAccounts, result);
+        manager.completeProviderLink(this, externalId, externalName, maxAccounts, data, result);
         return result;
     }
 

@@ -11,6 +11,7 @@ join:
 
   provider-unavailable: "&c%provider% login is unavailable right now. Please try again later."
   need-confirm-external: "&eA login confirmation request has been sent to your &f%provider% &eaccount. Please confirm it."
+  methods-starting: "&7The login methods are still starting - please wait a few seconds..."
   no-method: "&cNo login method is available right now (Telegram login is off and no other method is ready). Please try again later."
   telegram-disabled: "&cTelegram login is turned off on this server and your account is linked to Telegram only. Ask an administrator to reset your link (/tgauth unlink)."
 link:
@@ -121,6 +122,9 @@ api:
   authentication-denied: "&cYour login was denied by another plugin."
 
 choose:
+  lock-icon: "&7🔒"
+  locked-hover: "&cLocked: link a messenger first."
+  locked: "&cLocked: link a messenger first."
   header: "&6&lHow do you want to log in?"
   telegram: "&b&l[Telegram]"
   telegram-hover: "&7Link with Telegram"
@@ -172,3 +176,6 @@ addmethod:
   telegram-code: "&eOpen the bot &f%bot% &eand send it &a/link %code% &eto add Telegram as a login method."
   success-telegram: "&aTelegram was added as a login method."
   success-provider: "&a%provider% was added as a login method."
+
+messenger:
+  required: "&eThis server requires a messenger account. Link one now (Telegram or another messenger) to finish logging in."

@@ -127,6 +127,7 @@ public class Database {
 
         try (Connection c = dataSource.getConnection()) {
             createTables(c);
+            ensureProviderDataColumn(c);
             if (configured == Type.SQLITE) {
                 migrateSqliteSchema(c);
             } else {
@@ -295,6 +296,7 @@ public class Database {
                         premium INTEGER NOT NULL DEFAULT 0,
                         last_confirmed_ip TEXT,
                         last_confirmed_at INTEGER NOT NULL DEFAULT 0,
+                        provider_data TEXT,
                         PRIMARY KEY (uuid, provider)
                     )
                 """));
@@ -346,6 +348,7 @@ public class Database {
                         premium TINYINT NOT NULL DEFAULT 0,
                         last_confirmed_ip VARCHAR(64) NULL,
                         last_confirmed_at BIGINT NOT NULL DEFAULT 0,
+                        provider_data TEXT NULL,
                         PRIMARY KEY (uuid, provider),
                         KEY idx_external (provider, external_id)
                     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
@@ -408,6 +411,20 @@ public class Database {
         }
 
         dropSqliteTelegramUnique(c);
+    }
+
+    /** Tables made before providers could keep private data get the provider_data column. */
+    private void ensureProviderDataColumn(Connection c) throws SQLException {
+        boolean has;
+        try (ResultSet rs = c.getMetaData().getColumns(c.getCatalog(), null, externalTable, "provider_data")) {
+            has = rs.next();
+        }
+        if (!has) {
+            try (Statement st = c.createStatement()) {
+                st.execute(sql("ALTER TABLE {external} ADD COLUMN provider_data TEXT NULL"));
+            }
+            plugin.getLogger().info("Database schema updated: added provider_data column to the external links.");
+        }
     }
 
     public void close() {
@@ -835,8 +852,14 @@ public class Database {
     }
 
     public boolean linkExternal(UUID uuid, String provider, String externalId, String externalName, String username) {
-        String sql = sql("INSERT INTO {external} (uuid, provider, external_id, external_name, username, linked_at, premium) "
-                + "VALUES (?, ?, ?, ?, ?, ?, 0)");
+        return linkExternal(uuid, provider, externalId, externalName, username, null);
+    }
+
+    /** @param data private data of the provider (for example a TOTP secret), stored with the link; may be null */
+    public boolean linkExternal(UUID uuid, String provider, String externalId, String externalName, String username,
+                                String data) {
+        String sql = sql("INSERT INTO {external} (uuid, provider, external_id, external_name, username, linked_at, "
+                + "premium, provider_data) VALUES (?, ?, ?, ?, ?, ?, 0, ?)");
         try (Connection c = conn(); PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setString(1, uuid.toString());
             ps.setString(2, provider);
@@ -844,10 +867,40 @@ public class Database {
             ps.setString(4, externalName);
             ps.setString(5, username);
             ps.setLong(6, System.currentTimeMillis());
+            ps.setString(7, data);
             ps.executeUpdate();
             return true;
         } catch (SQLException e) {
             plugin.getLogger().warning("DB error (linkExternal): " + e.getMessage());
+            return false;
+        }
+    }
+
+    /** The private data a provider stored with this link; empty if there is no link or no data. */
+    public Optional<String> findExternalData(UUID uuid, String provider) {
+        String sql = sql("SELECT provider_data FROM {external} WHERE uuid = ? AND provider = ?");
+        try (Connection c = conn(); PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, uuid.toString());
+            ps.setString(2, provider);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) return Optional.ofNullable(rs.getString(1));
+            }
+        } catch (SQLException e) {
+            plugin.getLogger().warning("DB error (findExternalData): " + e.getMessage());
+        }
+        return Optional.empty();
+    }
+
+    /** Replaces the private data of an existing link. @return false if there is no such link */
+    public boolean setExternalData(UUID uuid, String provider, String data) {
+        String sql = sql("UPDATE {external} SET provider_data = ? WHERE uuid = ? AND provider = ?");
+        try (Connection c = conn(); PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, data);
+            ps.setString(2, uuid.toString());
+            ps.setString(3, provider);
+            return ps.executeUpdate() > 0;
+        } catch (SQLException e) {
+            plugin.getLogger().warning("DB error (setExternalData): " + e.getMessage());
             return false;
         }
     }

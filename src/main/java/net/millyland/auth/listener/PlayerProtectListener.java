@@ -62,7 +62,7 @@ public class PlayerProtectListener implements Listener {
     public void onCommand(PlayerCommandPreprocessEvent e) {
         if (!blocked(e.getPlayer())) return;
         String cmd = e.getMessage().split(" ")[0].toLowerCase();
-        if (!ALLOWED_COMMANDS.contains(cmd)) {
+        if (!ALLOWED_COMMANDS.contains(cmd) && !plugin.api().providerCommands().contains(cmd)) {
             e.setCancelled(true);
         }
     }

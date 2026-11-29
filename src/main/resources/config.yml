@@ -10,6 +10,9 @@ telegram:
   # Get a token from @BotFather
   bot-token: "PUT_YOUR_BOT_TOKEN_HERE"
   bot-username: "PUT_YOUR_BOT_USERNAME_HERE"
+  # The bot is started at the end of the server startup and the start waits up to this many seconds for its first
+  # connection, so it is ready when players can join. The start never waits longer; 0 = do not wait.
+  startup-wait-seconds: 10
   # Telegram user IDs allowed to use the /admin panel in the bot (search/view/unlink/ban/etc).
   # This is only needed for admins who AREN'T linking their own Minecraft account: anyone whose
   # linked account has the tgauth.admin permission (or OP, if offline) gets panel access
@@ -81,6 +84,11 @@ update-checker:
   notify-admins: true
 
 auth:
+  # true = every player must have a MESSENGER linked (Telegram, or a messenger addon such as Discord). Methods that
+  # are not messengers (for example a TOTP authenticator addon) are then shown to new players with a lock (they
+  # cannot be picked yet), can only be added later with /add-auth-method, and a player who only has such a method is made to link a messenger right
+  # after they log in (they stay frozen until they do). Ignored while no messenger method is available at all.
+  require-messenger-auth: true
   # How many game accounts one Telegram account may link (e.g. a main and an alt). 1 = one account per
   # Telegram. Every linked account is confirmed in the same chat. Admins can still use /tgauth forcelink
   # to go over the limit.
@@ -90,7 +98,17 @@ auth:
   # How long (seconds) a login-confirmation request (Confirm/Reject buttons) stays valid.
   confirm-timeout-seconds: 90
   # How long (seconds) a player has to finish authorization (link or confirm) before being kicked.
+  # The countdown is PAUSED while the method choice window is open.
   auth-timeout-seconds: 120
+  # true = a NEW player (nothing linked yet) is always asked which method to link (Telegram, Discord...), even when
+  # only one method is possible. false = a single possible method starts at once without asking.
+  # Players who already have a link are never asked about methods they have not linked: they confirm with their
+  # own linked method (and only choose if they linked several).
+  always-ask-method: true
+  # Right after the server starts, a login method of an addon (e.g. the Discord bot) needs a few seconds to connect.
+  # A player who joins in that time waits up to this many seconds (counted from the plugin start) until the methods
+  # are ready, instead of getting a menu without them. 0 = do not wait.
+  startup-wait-seconds: 20
   # Send a reminder message with the code every X seconds while the player waits to link.
   reminder-interval-seconds: 20
   # Apply blindness/slowness effects to unauthenticated players so they can't see/move around.

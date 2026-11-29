@@ -37,6 +37,7 @@ public class TgAuthPlugin extends JavaPlugin {
     private LuckPermsHook luckPermsHook;
     private volatile TelegramService telegramService;
     private volatile boolean telegramWanted;
+    private final long startedAt = System.currentTimeMillis();
     private net.millyland.auth.proxy.ProxyManager proxyManager;
     private TgAuthApiImpl api;
     private File primaryWorldContainer;
@@ -73,8 +74,17 @@ public class TgAuthPlugin extends JavaPlugin {
             }
         } else {
             this.telegramWanted = true;
-            // Started on the first tick so that an addon providing a proxy (ProxyProvider) has registered by then.
-            getServer().getScheduler().runTask(this, this::startTelegram);
+            // Started at the end of the server startup (all addons, and so any ProxyProvider, are enabled by then) and
+            // the startup waits a little for the first connection, so the bot is ready when players can join.
+            // The first tick is the fallback for a plugin that is enabled later (/reload, a plugin manager).
+            getServer().getPluginManager().registerEvents(new org.bukkit.event.Listener() {
+                @org.bukkit.event.EventHandler
+                public void onServerLoad(org.bukkit.event.server.ServerLoadEvent event) {
+                    if (event.getType() != org.bukkit.event.server.ServerLoadEvent.LoadType.STARTUP) return;
+                    if (startTelegramOnce()) awaitTelegramFirstAttempt();
+                }
+            }, this);
+            getServer().getScheduler().runTask(this, this::startTelegramOnce);
         }
 
         getServer().getPluginManager().registerEvents(new PlayerJoinQuitListener(this), this);
@@ -165,6 +175,32 @@ public class TgAuthPlugin extends JavaPlugin {
         for (org.bukkit.entity.Player p : Bukkit.getOnlinePlayers()) p.updateCommands();
     }
 
+    private final java.util.concurrent.atomic.AtomicBoolean telegramStartRequested =
+            new java.util.concurrent.atomic.AtomicBoolean();
+    private volatile java.util.concurrent.CountDownLatch telegramFirstAttempt;
+
+    /** The first start of the bot (later restarts for a proxy change use {@link #startTelegram()}). */
+    private boolean startTelegramOnce() {
+        if (!telegramStartRequested.compareAndSet(false, true)) return false;
+        startTelegram();
+        return true;
+    }
+
+    /** Main thread, during the server startup: waits (at most telegram.startup-wait-seconds) for the first connection. */
+    private void awaitTelegramFirstAttempt() {
+        int wait = config.telegramStartupWaitSeconds();
+        java.util.concurrent.CountDownLatch latch = telegramFirstAttempt;
+        if (wait <= 0 || latch == null) return;
+        try {
+            if (!latch.await(wait, java.util.concurrent.TimeUnit.SECONDS)) {
+                getLogger().info("The Telegram bot is still connecting after " + wait
+                        + " s - the server start continues, the bot will be ready as soon as it connects.");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     /** Main thread: resolves the proxy and starts a new bot instance through it. */
     private void startTelegram() {
         if (!isEnabled()) return;
@@ -196,7 +232,7 @@ public class TgAuthPlugin extends JavaPlugin {
         getLogger().info("The proxy changed - reconnecting the Telegram bot"
                 + (now == null ? " directly." : " through " + now.proxy() + "."));
         final TelegramService old = telegramService;
-        getServer().getScheduler().runTaskAsynchronously(this, old::shutdown);
+        stopTelegram(old, 0);
         startTelegram();
     }
 
@@ -216,15 +252,25 @@ public class TgAuthPlugin extends JavaPlugin {
      */
     private void startTelegramWithRetry(net.millyland.auth.proxy.ProxyManager.Resolved proxy) {
         final TelegramService service = this.telegramService;
-        getServer().getScheduler().runTaskAsynchronously(this, () -> {
+        final java.util.concurrent.CountDownLatch first = new java.util.concurrent.CountDownLatch(1);
+        this.telegramFirstAttempt = first;
+        // A dedicated DAEMON thread, not a Bukkit async worker: the start can block on the network for a long time
+        // and must never keep the server from stopping.
+        Thread starter = new Thread(() -> {
             int attempt = 0;
             while (isEnabled() && service == this.telegramService) {
                 attempt++;
                 try {
                     service.start();
+                    first.countDown();
+                    if (!isEnabled() || service != this.telegramService) {
+                        service.shutdown(); // the plugin was disabled or the proxy switched while we were connecting
+                        return;
+                    }
                     getLogger().info("Telegram bot started.");
                     return;
                 } catch (Throwable e) {
+                    first.countDown(); // the first attempt is over (failed): the server start must not wait for retries
                     Throwable root = e;
                     while (root.getCause() != null && root.getCause() != root) root = root.getCause();
                     getLogger().severe("Failed to start Telegram bot (attempt " + attempt + "): " + e.getMessage()
@@ -235,12 +281,40 @@ public class TgAuthPlugin extends JavaPlugin {
                 }
                 if (service != this.telegramService) return; // a provider switched the proxy in onFailure
                 try {
-                    Thread.sleep(30_000L);
+                    // sleep in short steps so a disable or a proxy change is noticed within a second
+                    for (int i = 0; i < 30 && isEnabled() && service == this.telegramService; i++) {
+                        Thread.sleep(1_000L);
+                    }
                 } catch (InterruptedException ie) {
                     return;
                 }
             }
-        });
+        }, "TgAuth-telegram-start");
+        starter.setDaemon(true);
+        starter.start();
+    }
+
+    /**
+     * Stops a Telegram session on a daemon thread and waits at most {@code waitMillis} for it (0 = do not wait), so a
+     * stuck connection can never block the caller or the server shutdown.
+     */
+    private void stopTelegram(TelegramService service, long waitMillis) {
+        if (service == null) return;
+        Thread stopper = new Thread(() -> {
+            try {
+                service.shutdown();
+            } catch (Throwable ignored) {
+            }
+        }, "TgAuth-telegram-stop");
+        stopper.setDaemon(true);
+        stopper.start();
+        if (waitMillis > 0) {
+            try {
+                stopper.join(waitMillis);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
     }
 
     @Override
@@ -258,12 +332,11 @@ public class TgAuthPlugin extends JavaPlugin {
         if (updateChecker != null) {
             updateChecker.stop();
         }
-        if (telegramService != null) {
-            try {
-                telegramService.shutdown();
-            } catch (Throwable ignored) {
-            }
-        }
+        // Clearing the field first ends the start/retry thread; the session is stopped with a time limit.
+        final TelegramService service = telegramService;
+        telegramService = null;
+        telegramWanted = false;
+        stopTelegram(service, 3_000L);
         net.millyland.auth.proxy.ProxyManager.releaseCredentials();
         if (database != null) {
             database.close();
@@ -313,6 +386,11 @@ public class TgAuthPlugin extends JavaPlugin {
 
     public TelegramService telegram() {
         return telegramService;
+    }
+
+    /** When this plugin was created (server start); the startup wait for addon methods counts from here. */
+    public long startedAt() {
+        return startedAt;
     }
 
     public File primaryWorldContainer() {

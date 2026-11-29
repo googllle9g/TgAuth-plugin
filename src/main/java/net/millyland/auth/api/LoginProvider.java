@@ -31,6 +31,23 @@ public interface LoginProvider {
     @NotNull Component getChoiceHover();
 
     /**
+     * @return {@link ProviderKind#NON_MESSENGER} if this method is not a messenger account (a TOTP authenticator,
+     *         a key, ...). Default {@link ProviderKind#MESSENGER}. Used by {@code auth.require-messenger-auth}.
+     */
+    default @NotNull ProviderKind getKind() {
+        return ProviderKind.MESSENGER;
+    }
+
+    /**
+     * Commands (without the slash, {@code [a-z0-9_-]{1,32}}) that a player may run before they are logged in,
+     * for example {@code "totp"} when the method is typed into a command. TgAuth blocks every other command until
+     * the player is logged in. Default: none.
+     */
+    default @NotNull java.util.Collection<String> getAllowedCommands() {
+        return java.util.List.of();
+    }
+
+    /**
      * @return false while the provider cannot work (for example the bot is offline). It is then not offered to
      *         new players and players who linked it get a message instead of a confirmation request.
      */

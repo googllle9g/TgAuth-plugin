@@ -81,6 +81,21 @@ public class Config {
         return cfg.getInt("auth.confirm-timeout-seconds", 90);
     }
 
+    /** Always show the method choice, even when only one method is possible. */
+    public boolean alwaysAskMethod() {
+        return cfg.getBoolean("auth.always-ask-method", true);
+    }
+
+    /** How long after the plugin start a joining player waits for addon login methods that are still connecting. */
+    public int startupWaitSeconds() {
+        return Math.max(0, cfg.getInt("auth.startup-wait-seconds", 20));
+    }
+
+    /** How long the server startup waits for the first Telegram connection (0 = do not wait). */
+    public int telegramStartupWaitSeconds() {
+        return Math.max(0, cfg.getInt("telegram.startup-wait-seconds", 10));
+    }
+
     public int authTimeoutSeconds() {
         return cfg.getInt("auth.auth-timeout-seconds", 120);
     }
@@ -286,6 +301,11 @@ public class Config {
     /** Seconds an admin may stay frozen waiting to set a PIN before being kicked; 0 = never kick. */
     public int adminPinSetupTimeoutSeconds() {
         return Math.max(0, cfg.getInt("admin-pin.setup-timeout-seconds", 300));
+    }
+
+    /** auth.require-messenger-auth: every player must link a messenger (Telegram or a MESSENGER provider). */
+    public boolean requireMessengerAuth() {
+        return cfg.getBoolean("auth.require-messenger-auth", true);
     }
 
     public boolean proxyEnabled() {
